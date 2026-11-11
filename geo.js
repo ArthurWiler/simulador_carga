@@ -547,10 +547,15 @@ async function _emParalelo(itens, limite, fn) {
 // assim camadas de outros GeoServers (SICAR) usam o MESMO fluxo de consulta.
 function _urlWfs(cam, lat, lng) {
   const d = 8e-4;
+  return _urlWfsBbox(cam, [lng - d, lat - d, lng + d, lat + d], 50);
+}
+// O mesmo GetFeature para uma caixa qualquer [minLng, minLat, maxLng, maxLat]
+// — usado pela consulta em lote do KML/KMZ (consultarRestricoesFeicoes).
+function _urlWfsBbox(cam, bb, maxFeatures) {
   const flip = cam.flipBBox != null ? cam.flipBBox : SISEMA_FLIP_BBOX;
   const box = flip
-    ? `${lat - d},${lng - d},${lat + d},${lng + d}`
-    : `${lng - d},${lat - d},${lng + d},${lat + d}`;
+    ? `${bb[1]},${bb[0]},${bb[3]},${bb[2]}`
+    : `${bb[0]},${bb[1]},${bb[2]},${bb[3]}`;
   const q = new URLSearchParams({
     service: "WFS",
     version: cam.version || SISEMA_VERSION,
@@ -558,7 +563,7 @@ function _urlWfs(cam, lat, lng) {
     typeName: cam.typeName,
     outputFormat: "application/json",
     srsName: "EPSG:4326",
-    maxFeatures: "50",
+    maxFeatures: String(maxFeatures),
     bbox: `${box},EPSG:4326`,
   });
   return `${cam.wfs || SISEMA_WFS}?${q.toString()}`;
@@ -670,6 +675,215 @@ async function consultarRestricoesObra(lat, lng) {
     }
   });
 }
+/* ============================================================
+   Consulta EM LOTE — as feições de um KML/KMZ importado.
+
+   Repetir consultarRestricoesObra por ponto custaria 64 camadas × N
+   pontos idas ao Sisema (30 postes = ~2 000 requisições). Em vez disso,
+   as feições são amostradas e agrupadas em CÉLULAS de ~1 km; cada camada
+   é consultada uma vez por célula, com a caixa justa das amostras daquela
+   célula, e o teste geométrico é feito aqui, contra a geometria inteira
+   de cada feição do arquivo. Um projeto típico (poucos km) cabe em 1 a 6
+   células — a mesma ordem de grandeza da consulta de um ponto só.
+
+   Ponto: ponto-em-polígono, como na consulta individual. Linha e
+   polígono: booleanIntersects — a rede que ATRAVESSA uma APP entre dois
+   postes também é rede em APP, embora nenhum vértice caia dentro dela.
+   ============================================================ */
+const LOTE_CELULA = 0.01; // graus (~1,1 km)
+const LOTE_PASSO = 5e-4; // densificação de linhas/anéis (~50 m)
+const LOTE_MARGEM = 8e-4; // a mesma folga da consulta de um ponto
+const LOTE_MAX_CELULAS = 40;
+// Teto por requisição. Chegar nele significa que a caixa trouxe feições
+// demais e algumas podem ter ficado de fora: a camada sai marcada como
+// `truncado` em vez de ser dada como livre.
+const LOTE_MAX_FEATURES = 1000;
+
+// Geometria → partes simples (Point, LineString, Polygon).
+function _partesGeom(g, out = []) {
+  if (!g) return out;
+  switch (g.type) {
+    case "Point":
+    case "LineString":
+    case "Polygon":
+      out.push(g);
+      break;
+    case "MultiPoint":
+    case "MultiLineString":
+    case "MultiPolygon":
+      g.coordinates.forEach((c) =>
+        out.push({ type: g.type.slice(5), coordinates: c }),
+      );
+      break;
+    case "GeometryCollection":
+      g.geometries.forEach((x) => _partesGeom(x, out));
+      break;
+  }
+  return out;
+}
+
+// Células que as feições ocupam: Map "i,j" → caixa justa das amostras.
+// Linhas e anéis são densificados (LOTE_PASSO) para que um vão longo entre
+// dois vértices não pule a célula do meio. Polígono do arquivo (ex.: o
+// perímetro de um imóvel) ocupa as células inteiras da sua caixa, porque
+// uma restrição pode estar toda no interior dele, longe da borda.
+function _celulasDasFeicoes(feicoes) {
+  const cel = new Map();
+  const add = (lng, lat) => {
+    const k = Math.floor(lng / LOTE_CELULA) + "," + Math.floor(lat / LOTE_CELULA);
+    const b = cel.get(k);
+    if (!b) cel.set(k, [lng, lat, lng, lat]);
+    else {
+      if (lng < b[0]) b[0] = lng;
+      if (lat < b[1]) b[1] = lat;
+      if (lng > b[2]) b[2] = lng;
+      if (lat > b[3]) b[3] = lat;
+    }
+  };
+  const linha = (cc) => {
+    for (let i = 0; i < cc.length; i++) {
+      add(cc[i][0], cc[i][1]);
+      if (i === 0) continue;
+      const [x0, y0] = cc[i - 1];
+      const [x1, y1] = cc[i];
+      const n = Math.ceil(Math.hypot(x1 - x0, y1 - y0) / LOTE_PASSO);
+      for (let s = 1; s < n; s++)
+        add(x0 + ((x1 - x0) * s) / n, y0 + ((y1 - y0) * s) / n);
+    }
+  };
+  for (const f of feicoes)
+    for (const p of _partesGeom(f.geometry)) {
+      if (p.type === "Point") add(p.coordinates[0], p.coordinates[1]);
+      else if (p.type === "LineString") linha(p.coordinates);
+      else if (p.type === "Polygon") {
+        p.coordinates.forEach(linha);
+        const xs = p.coordinates[0].map((c) => c[0]);
+        const ys = p.coordinates[0].map((c) => c[1]);
+        const i0 = Math.floor(Math.min(...xs) / LOTE_CELULA);
+        const i1 = Math.floor(Math.max(...xs) / LOTE_CELULA);
+        const j0 = Math.floor(Math.min(...ys) / LOTE_CELULA);
+        const j1 = Math.floor(Math.max(...ys) / LOTE_CELULA);
+        for (let i = i0; i <= i1; i++)
+          for (let j = j0; j <= j1; j++) {
+            add(i * LOTE_CELULA, j * LOTE_CELULA);
+            add((i + 1) * LOTE_CELULA - 1e-9, (j + 1) * LOTE_CELULA - 1e-9);
+          }
+      }
+    }
+  return [...cel.values()].map((b) => [
+    b[0] - LOTE_MARGEM,
+    b[1] - LOTE_MARGEM,
+    b[2] + LOTE_MARGEM,
+    b[3] + LOTE_MARGEM,
+  ]);
+}
+
+// A feição do arquivo toca o polígono de restrição?
+function _feicaoTocaRestricao(feicao, restricao) {
+  const T = window.turf;
+  for (const p of _partesGeom(feicao.geometry)) {
+    if (p.type === "Point") {
+      if (T.booleanPointInPolygon(p.coordinates, restricao)) return true;
+    } else if (T.booleanIntersects(p, restricao)) return true;
+  }
+  return false;
+}
+
+// Mesmo formato de consultarRestricoesObra (uma entrada por camada, com
+// `areas`), para reaproveitar detalhesRestricoes/desenho/legenda — e, em
+// cada área, `feicoes`: os índices das feições do arquivo que caem nela.
+// Uma camada pode vir com `dentro` E `erro` (achou área numa célula, outra
+// célula não respondeu) e com `truncado` (alguma caixa bateu no teto).
+// aoProgredir(feitas, total) acompanha as requisições.
+async function consultarRestricoesFeicoes(feicoes, aoProgredir) {
+  if (!window.turf) throw new Error("Turf.js não carregado.");
+  const celulas = _celulasDasFeicoes(feicoes);
+  if (!celulas.length) throw new Error("O arquivo não tem coordenadas.");
+  if (celulas.length > LOTE_MAX_CELULAS)
+    throw new Error(
+      `O arquivo cobre uma área grande demais para consultar de uma vez ` +
+        `(${celulas.length} trechos de ~1 km; o limite é ${LOTE_MAX_CELULAS}). ` +
+        `Divida-o em arquivos menores.`,
+    );
+  const caixasFeicoes = feicoes.map((f) => window.turf.bbox(f));
+  const tarefas = [];
+  SISEMA_CAMADAS.forEach((cam, ci) =>
+    celulas.forEach((bb) => tarefas.push({ cam, ci, bb })),
+  );
+  let feitas = 0;
+  const brutos = await _emParalelo(tarefas, WFS_PARALELO, async (t) => {
+    try {
+      const resp = await _fetchWfs(_urlWfsBbox(t.cam, t.bb, LOTE_MAX_FEATURES));
+      if (!resp.ok) return { erro: `HTTP ${resp.status}` };
+      const gj = await resp.json();
+      return { feats: (gj && gj.features) || [] };
+    } catch (e) {
+      return { erro: _erroWfs(e) };
+    } finally {
+      feitas++;
+      if (aoProgredir) aoProgredir(feitas, tarefas.length);
+    }
+  });
+  const sobrepoe = (a, b) =>
+    a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3];
+  return _emParalelo(
+    SISEMA_CAMADAS.map((cam, ci) => ({ cam, ci })),
+    WFS_PARALELO,
+    async ({ cam, ci }) => {
+      const meus = brutos.filter((_, k) => tarefas[k].ci === ci);
+      const erros = meus.filter((m) => m.erro);
+      // A mesma feição de restrição volta em várias células: uma vez só.
+      const unicas = new Map();
+      for (const m of meus)
+        for (const f of m.feats || []) {
+          if (
+            !f.geometry ||
+            (f.geometry.type !== "Polygon" && f.geometry.type !== "MultiPolygon")
+          )
+            continue;
+          const k = f.id != null ? f.id : JSON.stringify(f.geometry).slice(0, 200);
+          if (!unicas.has(k)) unicas.set(k, f);
+        }
+      const areas = [];
+      for (const f of unicas.values()) {
+        const bbR = window.turf.bbox(f);
+        const idx = [];
+        feicoes.forEach((fk, i) => {
+          if (sobrepoe(caixasFeicoes[i], bbR) && _feicaoTocaRestricao(fk, f))
+            idx.push(i);
+        });
+        if (!idx.length) continue;
+        const completa = await geometriaCompletaFeicao(cam, f.id);
+        const nome =
+          (cam.nomeFeicao && cam.nomeFeicao(f.properties)) ||
+          nomeFeicaoRestricao(f.properties) ||
+          null;
+        const documentos = cam.documentosFeicao
+          ? cam.documentosFeicao(f.properties)
+          : cam.documentos || null;
+        areas.push({ nome, documentos, geometria: completa || f, feicoes: idx });
+      }
+      const out = {
+        ...cam,
+        dentro: areas.length > 0,
+        areas,
+        nomes: areas.map((a) => a.nome).filter(Boolean),
+        geometrias: areas.map((a) => a.geometria),
+        truncado: meus.some(
+          (m) => m.feats && m.feats.length >= LOTE_MAX_FEATURES,
+        ),
+      };
+      if (erros.length)
+        out.erro =
+          erros[0].erro +
+          (erros.length < meus.length
+            ? ` (${erros.length} de ${meus.length} trechos)`
+            : "");
+      return out;
+    },
+  );
+}
+
 // Desenha, num mapa Leaflet, o contorno das reservas intersectadas e devolve
 // a camada criada (L.geoJSON) — ou null se não houver geometria. Uso idêntico
 // em BT (bt/js/map.js) e MT (mt/js/app.js) p/ manter o mesmo estilo/UX. O
@@ -828,6 +1042,8 @@ function detalhesRestricoes(res) {
         cor: CORES_RESTRICAO[ai % CORES_RESTRICAO.length],
         documentos: a.documentos || null,
         geometria: a.geometria || null,
+        // Só na consulta em lote (KML/KMZ): índices das feições do arquivo.
+        feicoes: a.feicoes || null,
       });
       ai++;
     }

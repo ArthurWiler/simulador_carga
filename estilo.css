@@ -1360,6 +1360,49 @@ button.sb-item.on:hover:not(:disabled) {
   margin-bottom: 0;
 }
 
+/* ===== KML/KMZ importado na aba Ambiental (tabela por feição) ===== */
+.amb-kml-tabela-wrap {
+  max-height: 360px;
+  overflow: auto;
+  margin-top: var(--cmg-space-3);
+  border: 1px solid var(--cmg-border-subtle);
+  border-radius: var(--cmg-radius);
+}
+
+.amb-kml-tabela {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.amb-kml-tabela th,
+.amb-kml-tabela td {
+  padding: 6px 10px;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--cmg-border-subtle);
+}
+
+.amb-kml-tabela th {
+  position: sticky;
+  top: 0;
+  background: var(--cmg-surface);
+  color: var(--cmg-text-muted);
+  font-weight: 600;
+}
+
+.amb-kml-tabela tr.em-restricao td {
+  background: var(--cmg-warn-bg);
+}
+
+.amb-kml-tabela .mapa-legenda-cor {
+  margin-right: 6px;
+}
+
+.amb-kml-livre {
+  color: var(--cmg-text-muted);
+}
+
 /* ===== Chips de camadas (resultado da consulta ambiental) ===== */
 .restricao-chips {
   display: flex;

@@ -579,12 +579,285 @@ function _htmlCAR(car) {
   );
 }
 
+/* ============================================================
+   KML/KMZ importado — consulta em lote e exportação.
+
+   O arquivo é lido por kml.js (window.gsKml), as feições são
+   consultadas de uma vez por consultarRestricoesFeicoes (geo.js) e o
+   resultado vira uma tabela por feição. A exportação devolve o MESMO
+   arquivo (mesmo formato) com uma pasta "Restrições ambientais" a mais.
+
+   As áreas de restrição do arquivo ocupam a mesma camada do mapa
+   (restricaoLayerAmb) e a mesma legenda da consulta de um ponto: as
+   cores vêm de detalhesRestricoes nos dois casos, então mapa, legenda,
+   tabela e arquivo exportado batem. Consultar um ponto depois substitui
+   o desenho das áreas, mas as feições do arquivo e a tabela continuam.
+   ============================================================ */
+let kmlLayerAmb = null;
+let _ambKml = null; // { arquivo, res }
+let _ambKmlToken = 0; // descarta resultado de importação já substituída
+const COR_KML_LIVRE = "#1565C0";
+const COR_KML_RESTRICAO = "#D81B60";
+
+const _TIPO_GEOM_KML = {
+  Point: "Ponto",
+  LineString: "Linha",
+  Polygon: "Polígono",
+  GeometryCollection: "Múltipla",
+};
+const _rotuloFeicaoKml = (f) =>
+  (f.properties && f.properties.nome) || `Sem nome ${f.properties.idx + 1}`;
+
+function _limparKmlAmb() {
+  _ambKmlToken++;
+  _ambKml = null;
+  if (mapaAmb && kmlLayerAmb) mapaAmb.removeLayer(kmlLayerAmb);
+  kmlLayerAmb = null;
+  const box = document.getElementById("ambKml");
+  if (box) box.innerHTML = "";
+}
+
+// Feições do arquivo no mapa: azul livre, magenta em restrição (cores fora
+// da paleta CORES_RESTRICAO, para não se confundirem com as áreas).
+function _desenharFeicoesKml(feicoes, emRestricao) {
+  const cor = (f) =>
+    emRestricao && emRestricao.has(f.properties.idx)
+      ? COR_KML_RESTRICAO
+      : COR_KML_LIVRE;
+  return window.L.geoJSON(
+    { type: "FeatureCollection", features: feicoes },
+    {
+      pointToLayer: (f, ll) =>
+        window.L.circleMarker(ll, {
+          radius: 6,
+          color: "#ffffff",
+          weight: 2,
+          fillColor: cor(f),
+          fillOpacity: 1,
+        }),
+      style: (f) => ({ color: cor(f), weight: 3, opacity: 0.95, fillOpacity: 0.08 }),
+      onEachFeature: (f, lyr) => lyr.bindPopup(_escHtml(_rotuloFeicaoKml(f))),
+    },
+  ).addTo(mapaAmb);
+}
+
+function _coordFeicaoKml(f) {
+  const g = f.geometry;
+  if (g.type !== "Point") return "—";
+  return `${g.coordinates[1].toFixed(6)}, ${g.coordinates[0].toFixed(6)}`;
+}
+
+function _htmlKmlAmb() {
+  if (!_ambKml) return "";
+  const { arquivo, res } = _ambKml;
+  const n = arquivo.feicoes.length;
+  let html =
+    `<div class="amb-kml">` +
+    `<p class="mapa-hint" style="margin-top:12px">Arquivo importado: ` +
+    `<strong>${_escHtml(arquivo.nome)}</strong> — ${n} feição(ões)</p>`;
+  if (!res) return html + "</div>";
+
+  const det = detalhesRestricoes(res);
+  // índice da feição → áreas em que ela cai
+  const porFeicao = new Map();
+  det.forEach((a) =>
+    (a.feicoes || []).forEach((i) => {
+      if (!porFeicao.has(i)) porFeicao.set(i, []);
+      porFeicao.get(i).push(a);
+    }),
+  );
+  const erros = res.filter((r) => r.erro);
+  const truncadas = res.filter((r) => r.truncado);
+  if (porFeicao.size) {
+    html += alertHTML(
+      "warn",
+      `<strong>${porFeicao.size} de ${n} feição(ões) do arquivo em área de restrição ambiental.</strong>`,
+    );
+  } else if (erros.length || truncadas.length) {
+    html += alertHTML(
+      "warn",
+      `<strong>Consulta incompleta — não é possível afirmar que o arquivo está livre de restrição.</strong> ` +
+        `As demais camadas não apresentaram interseção, mas ${_listaCamadasErro(erros.concat(truncadas))} ` +
+        `não respondeu(ram) por completo. Refaça a importação em alguns instantes.`,
+    );
+  } else {
+    html += alertHTML(
+      "ok",
+      `<strong>Nenhuma restrição ambiental encontrada</strong> para as ${n} feição(ões) do arquivo nas camadas consultadas.`,
+    );
+  }
+
+  const linhas = arquivo.feicoes.map((f) => {
+    const i = f.properties.idx;
+    const areas = porFeicao.get(i) || [];
+    const restr = areas.length
+      ? areas
+          .map(
+            (a) =>
+              `<span class="mapa-legenda-cor" style="background:${a.cor}"></span>` +
+              _escHtml(a.nome ? `${a.rotulo}: ${a.nome}` : a.rotulo),
+          )
+          .join("<br>")
+      : `<span class="amb-kml-livre">—</span>`;
+    return (
+      `<tr${areas.length ? ' class="em-restricao"' : ""}>` +
+      `<td>${i + 1}</td>` +
+      `<td>${_escHtml(_rotuloFeicaoKml(f))}</td>` +
+      `<td>${_TIPO_GEOM_KML[f.geometry.type] || f.geometry.type}</td>` +
+      `<td>${_coordFeicaoKml(f)}</td>` +
+      `<td>${restr}</td></tr>`
+    );
+  });
+  html +=
+    `<div class="amb-kml-tabela-wrap"><table class="amb-kml-tabela">` +
+    `<thead><tr><th>#</th><th>Feição</th><th>Tipo</th><th>Coordenada</th><th>Restrição</th></tr></thead>` +
+    `<tbody>${linhas.join("")}</tbody></table></div>`;
+
+  const chips = erros
+    .map(
+      (r) =>
+        `<span class="chip chip-err" title="${_escHtml(r.typeName)}">${_escHtml(r.rotulo)}: ${_escHtml(r.erro)}</span>`,
+    )
+    .concat(
+      truncadas.map(
+        (r) =>
+          `<span class="chip chip-err" title="${_escHtml(r.typeName)}">${_escHtml(r.rotulo)}: resultado parcial (muitas feições na área)</span>`,
+      ),
+    );
+  if (chips.length)
+    html += `<div class="restricao-chips">${chips.join("")}</div>`;
+
+  const ext = arquivo.tipo === "kmz" ? "KMZ" : "KML";
+  html +=
+    `<div class="mapa-toolbar">` +
+    `<button type="button" data-amb-kml="exportar">⬇ Exportar ${ext} com as restrições</button>` +
+    `<button type="button" class="secondary" data-amb-kml="fechar">Fechar arquivo</button>` +
+    `</div></div>`;
+  return html;
+}
+
+async function importarKmlAmb(file) {
+  if (!file) return;
+  initMapaAmbiental();
+  if (!mapaAmb) return;
+  if (!window.gsKml || typeof consultarRestricoesFeicoes !== "function") {
+    _ambStatus("Módulo de KML não carregado.", true);
+    return;
+  }
+  _limparKmlAmb();
+  const token = _ambKmlToken;
+  const box = document.getElementById("ambKml");
+  _ambStatus(`Lendo ${file.name}…`);
+  let arquivo;
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    arquivo = await window.gsKml.lerArquivo(file.name, bytes);
+  } catch (e) {
+    _ambStatus((e && e.message) || "Não foi possível ler o arquivo.", true);
+    return;
+  }
+  if (token !== _ambKmlToken) return;
+  if (!arquivo.feicoes.length) {
+    _ambStatus(
+      "O arquivo não tem pontos, linhas ou polígonos com coordenadas.",
+      true,
+    );
+    return;
+  }
+  _ambKml = { arquivo, res: null };
+  kmlLayerAmb = _desenharFeicoesKml(arquivo.feicoes, null);
+  try {
+    mapaAmb.fitBounds(kmlLayerAmb.getBounds(), { padding: [30, 30], maxZoom: 17 });
+  } catch (e) {}
+  if (box) box.innerHTML = _htmlKmlAmb();
+  _ambStatus("Consultando restrições do arquivo…");
+  let res;
+  try {
+    res = await consultarRestricoesFeicoes(arquivo.feicoes, (feitas, total) => {
+      if (token === _ambKmlToken)
+        _ambStatus(
+          `Consultando restrições do arquivo… ${feitas} de ${total} consultas`,
+        );
+    });
+  } catch (e) {
+    if (token === _ambKmlToken)
+      _ambStatus((e && e.message) || "Falha na consulta de restrições.", true);
+    return;
+  }
+  if (token !== _ambKmlToken) return;
+  if (res.every((r) => r.erro && !r.dentro)) {
+    _ambStatus(
+      "Não foi possível consultar a restrição ambiental (verifique conexão/camadas).",
+      true,
+    );
+    return;
+  }
+  _ambKml.res = res;
+  // O resultado do arquivo passa a ser o que o mapa e a legenda mostram; o
+  // texto da consulta de um ponto sai para não descrever outro desenho.
+  _limparCamadasAmb();
+  _ambLastKey = "";
+  _ambUltimo = null;
+  const boxPonto = document.getElementById("ambResultado");
+  if (boxPonto) boxPonto.innerHTML = "";
+  restricaoLayerAmb = desenharRestricoesNoMapa(window.L, mapaAmb, res);
+  const emRestricao = new Set();
+  detalhesRestricoes(res).forEach((a) =>
+    (a.feicoes || []).forEach((i) => emRestricao.add(i)),
+  );
+  mapaAmb.removeLayer(kmlLayerAmb);
+  kmlLayerAmb = _desenharFeicoesKml(arquivo.feicoes, emRestricao);
+  if (box) box.innerHTML = _htmlKmlAmb();
+  const comErro = res.filter((r) => r.erro || r.truncado).length;
+  _ambStatus(
+    comErro ? `${comErro} camada(s) com resultado parcial.` : "",
+    comErro > 0,
+  );
+}
+
+async function exportarKmlAmb() {
+  if (!_ambKml || !_ambKml.res) return;
+  const { arquivo, res } = _ambKml;
+  const areas = detalhesRestricoes(res).map((a) => ({
+    ...a,
+    feicoesNomes: (a.feicoes || []).map((i) =>
+      _rotuloFeicaoKml(arquivo.feicoes[i]),
+    ),
+  }));
+  const incompletas = res
+    .filter((r) => r.erro || r.truncado)
+    .map((r) => r.rotulo);
+  let saida;
+  try {
+    saida = await window.gsKml.montarSaida(arquivo, areas, {
+      data: new Date().toLocaleString("pt-BR"),
+      incompletas,
+    });
+  } catch (e) {
+    _ambStatus((e && e.message) || "Não foi possível gerar o arquivo.", true);
+    return;
+  }
+  const tipo =
+    arquivo.tipo === "kmz"
+      ? "application/vnd.google-earth.kmz"
+      : "application/vnd.google-earth.kml+xml";
+  const url = URL.createObjectURL(new Blob([saida.bytes], { type: tipo }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = saida.nome;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 // Chamado pelo botão "Limpar" do simulador: remove pino, contornos,
 // legenda e resultado, e permite reconsultar a mesma coordenada.
 function limparAmbiental() {
   _ambLastKey = "";
   _ambUltimo = null; // sem resultado em cache: switches não têm o que re-render
   clearTimeout(_ambDebounce);
+  _limparKmlAmb();
   _limparCamadasAmb();
   if (mapaAmb && marcadorAmb) {
     mapaAmb.removeLayer(marcadorAmb);
@@ -639,6 +912,32 @@ document.addEventListener("DOMContentLoaded", () => {
     utmEl.addEventListener("input", () => {
       clearTimeout(_ambDebounce);
       _ambDebounce = setTimeout(aplicarCoordDoUtmAmb, 600);
+    });
+  // Importação de KML/KMZ: o botão abre o seletor; o input é zerado depois
+  // de cada leitura para que reimportar o mesmo arquivo dispare de novo.
+  const btnKml = document.getElementById("btnImportarKml");
+  const inpKml = document.getElementById("ambKmlArquivo");
+  if (btnKml && inpKml) {
+    btnKml.addEventListener("click", () => inpKml.click());
+    inpKml.addEventListener("change", () => {
+      const f = inpKml.files && inpKml.files[0];
+      inpKml.value = "";
+      importarKmlAmb(f);
+    });
+  }
+  const boxKml = document.getElementById("ambKml");
+  if (boxKml)
+    boxKml.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-amb-kml]");
+      if (!b) return;
+      if (b.dataset.ambKml === "exportar") {
+        b.disabled = true;
+        exportarKmlAmb().finally(() => (b.disabled = false));
+      } else if (b.dataset.ambKml === "fechar") {
+        _limparKmlAmb();
+        _limparCamadasAmb();
+        _ambStatus("");
+      }
     });
   const btn = document.getElementById("btnConsultarAmb");
   if (btn)

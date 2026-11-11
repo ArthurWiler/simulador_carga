@@ -12,9 +12,9 @@
          'unsafe-eval' é exigência do vendor/turf.min.js: o bundle do Turf 6.5
          traz rbush e robust-orientation, que montam funções com new Function
          no carregamento do módulo. Sem ele o Turf nem inicializa e o teste
-         ponto-em-polígono para de funcionar. Um bundle só com turf.point e
-         turf.booleanPointInPolygon (o único uso, em geo.js) dispensaria o
-         'unsafe-eval' e cortaria ~580 KB — fica como melhoria possível. -->
+         ponto-em-polígono para de funcionar. Um bundle só com turf.point,
+         booleanPointInPolygon, booleanIntersects e bbox (os usos, em geo.js)
+         dispensaria o 'unsafe-eval' e cortaria peso — fica como melhoria. -->
     <meta
       http-equiv="Content-Security-Policy"
       content="default-src 'self';
@@ -558,9 +558,22 @@
               <button id="btnConsultarAmb" type="button">
                 🌿 Consultar restrição ambiental
               </button>
+              <!-- Importa um KML/KMZ, consulta TODAS as feições dele de uma
+                 vez (consultarRestricoesFeicoes no geo.js) e permite exportar
+                 o mesmo arquivo com as áreas de restrição acrescentadas. -->
+              <button id="btnImportarKml" type="button" class="secondary">
+                📂 Importar KML/KMZ
+              </button>
+              <input
+                id="ambKmlArquivo"
+                type="file"
+                accept=".kml,.kmz,application/vnd.google-earth.kml+xml,application/vnd.google-earth.kmz"
+                hidden
+              />
               <span id="ambStatus" class="mapa-status"></span>
             </div>
             <div id="mapAmbiental" class="mapa-canvas"></div>
+            <div id="ambKml"></div>
             <div id="ambResultado"></div>
           </div>
         </div>
@@ -3548,6 +3561,7 @@
          e por isso vem por último, quando todos os painéis já existem. -->
     <script src="geo.js"></script>
     <script src="core.js"></script>
+    <script src="kml.js"></script>
     <script src="map.js"></script>
     <script src="textos-dados.js"></script>
     <script src="textos.js"></script>
