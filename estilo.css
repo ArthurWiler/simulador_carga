@@ -1403,6 +1403,109 @@ button.sb-item.on:hover:not(:disabled) {
   color: var(--cmg-text-muted);
 }
 
+/* ===== Camadas fixas da aba Ambiental (camadas.js) ===== */
+.cf-resumo {
+  margin-top: var(--cmg-space-2);
+  font-size: 13px;
+  color: var(--cmg-text-muted);
+}
+
+.cf-nota {
+  font-size: 13px;
+}
+
+.cf-falha {
+  color: var(--cmg-error-500);
+}
+
+.cf-data {
+  color: var(--cmg-text-muted);
+}
+
+.cf-locais {
+  list-style: none;
+  margin: var(--cmg-space-2) 0 0;
+  padding: 0;
+  font-size: 13px;
+}
+
+.cf-locais li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--cmg-border-subtle);
+}
+
+.cf-locais button {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.cf-popup {
+  font-size: 13px;
+  line-height: 1.4;
+  max-height: 320px;
+  overflow: auto;
+}
+
+.cf-popup-camada {
+  font-size: 11px;
+  color: #6b6b6b;
+  margin-bottom: 2px;
+}
+
+.cf-popup-local {
+  margin-left: 4px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #fff3cd;
+  color: #8a6d1a;
+  font-weight: 600;
+}
+
+.cf-popup-titulo {
+  display: block;
+  font-size: 14px;
+  margin-bottom: 4px;
+}
+
+.cf-popup-desc,
+.cf-popup-ctx {
+  margin-top: 6px;
+}
+
+.cf-popup-ctx-nome {
+  font-weight: 600;
+}
+
+.cf-popup table {
+  border-collapse: collapse;
+}
+
+.cf-popup-dados {
+  margin-top: 8px;
+  width: 100%;
+}
+
+.cf-popup-dados th,
+.cf-popup-dados td {
+  padding: 2px 6px 2px 0;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid #e5e5e5;
+}
+
+.cf-popup-dados th {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.cf-popup-dados td {
+  word-break: break-word;
+}
+
 /* ===== Chips de camadas (resultado da consulta ambiental) ===== */
 .restricao-chips {
   display: flex;

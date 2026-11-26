@@ -32,6 +32,22 @@ A ponte é `ambientalUltimo()` (`map.js`), a única porta para o resultado da
 análise fora daquele arquivo; `textos.js` interpola na renderização e o
 `core.js` reinterpola ao entrar no painel, se o dado mudou.
 
+### Camadas fixas da Análise Ambiental
+
+Os KML/KMZ em `camadas/` (loteamentos com projeto aprovado, áreas com
+decisão judicial etc.) ficam **sempre ativos e visíveis** no mapa da aba
+ambiental; clicar numa feição mostra nome, descrição, dados estendidos e
+a descrição da pasta de origem. Quem carrega é o `camadas.js`.
+
+**Publicar uma camada nova** (administrador): copie o `.kmz`/`.kml` para
+`camadas/`, acrescente o nome do arquivo na lista `arquivos` de
+`camadas/camadas.json` e faça o push.
+
+O arquivo importado pelo botão **Importar KML/KMZ** também vira camada
+fixa, mas só no navegador de quem importou (localStorage) — a aba exibe
+um aviso pedindo para encaminhar o arquivo ao administrador. Quando ele é
+publicado em `camadas/` com o mesmo nome, a cópia local sai sozinha.
+
 Sem build, sem bundler, sem framework. HTML/CSS/JS puro; Chart.js, Leaflet e
 Turf vivem em `vendor/` (não em CDN — a rede corporativa pode bloquear
 unpkg/jsdelivr).

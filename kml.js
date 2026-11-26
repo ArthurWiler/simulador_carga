@@ -249,6 +249,101 @@ function _geometriasDe(no, out) {
   return out;
 }
 
+/* ---------------- Atributos do Placemark ----------------
+   O que o Google Earth mostra no balão: a <description> (texto ou HTML),
+   o <ExtendedData> (SchemaData/SimpleData do CAR, Data/value) e, como
+   contexto, a descrição das <Folder>/<Document> que contêm o Placemark —
+   é lá que os KMZ de loteamento trazem o empreendedor e a observação. */
+const _texto = (no) => (no ? String(no.textContent || "").trim() : "");
+const _textoFilho = (no, nome) => _texto(_filhos(no, nome)[0]);
+
+function _dadosEstendidos(pm) {
+  const out = [];
+  for (const ed of _filhos(pm, "ExtendedData")) {
+    for (const sd of _descendentes(ed, "SimpleData")) {
+      const v = _texto(sd);
+      if (v) out.push([sd.getAttribute("name") || "", v]);
+    }
+    for (const d of _descendentes(ed, "Data")) {
+      const v = _textoFilho(d, "value");
+      if (!v) continue;
+      // displayName costuma vir com marcação ("<b>recibo</b>"): só o texto.
+      const rotulo = _textoFilho(d, "displayName").replace(/<[^>]*>/g, "").trim();
+      out.push([rotulo || d.getAttribute("name") || "", v]);
+    }
+  }
+  return out;
+}
+
+// Folder/Document ancestrais com descrição, do mais externo ao mais interno.
+function _contexto(pm) {
+  const out = [];
+  for (let p = pm.parentNode; p && p.nodeType === 1; p = p.parentNode) {
+    const n = _localName(p);
+    if (n !== "Folder" && n !== "Document") continue;
+    const descricao = _textoFilho(p, "description");
+    if (descricao) out.unshift({ nome: _textoFilho(p, "name") || null, descricao });
+  }
+  return out;
+}
+
+/* Estilo do Placemark: Style inline, ou styleUrl → Style / StyleMap
+   (par "normal"). KML guarda cor como aabbggrr. Devolve
+   { linha, linhaOpac, largura, preench, preenchOpac, semPreench } com o
+   que existir, ou null. */
+function _corDeKml(txt) {
+  const h = String(txt || "").trim().toLowerCase();
+  if (!/^[0-9a-f]{8}$/.test(h)) return null;
+  return {
+    cor: "#" + h.slice(6, 8) + h.slice(4, 6) + h.slice(2, 4),
+    opac: parseInt(h.slice(0, 2), 16) / 255,
+  };
+}
+function _indiceEstilos(doc) {
+  const estilos = new Map();
+  const mapas = new Map();
+  for (const s of _descendentes(doc, "Style"))
+    if (s.getAttribute("id")) estilos.set(s.getAttribute("id"), s);
+  for (const m of _descendentes(doc, "StyleMap")) {
+    if (!m.getAttribute("id")) continue;
+    const par =
+      _filhos(m, "Pair").find((p) => _textoFilho(p, "key") === "normal") ||
+      _filhos(m, "Pair")[0];
+    if (par) mapas.set(m.getAttribute("id"), _textoFilho(par, "styleUrl"));
+  }
+  return { estilos, mapas };
+}
+function _estiloDe(pm, indice) {
+  let s = _filhos(pm, "Style")[0];
+  if (!s) {
+    let url = _textoFilho(pm, "styleUrl");
+    for (let i = 0; i < 3 && url; i++) {
+      const id = url.replace(/^.*#/, "");
+      if (indice.estilos.has(id)) {
+        s = indice.estilos.get(id);
+        break;
+      }
+      url = indice.mapas.get(id);
+    }
+  }
+  if (!s) return null;
+  const out = {};
+  const ls = _filhos(s, "LineStyle")[0];
+  if (ls) {
+    const c = _corDeKml(_textoFilho(ls, "color"));
+    if (c) Object.assign(out, { linha: c.cor, linhaOpac: c.opac });
+    const w = parseFloat(_textoFilho(ls, "width"));
+    if (isFinite(w)) out.largura = w;
+  }
+  const ps = _filhos(s, "PolyStyle")[0];
+  if (ps) {
+    const c = _corDeKml(_textoFilho(ps, "color"));
+    if (c) Object.assign(out, { preench: c.cor, preenchOpac: c.opac });
+    if (_textoFilho(ps, "fill") === "0") out.semPreench = true;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 function extrairFeicoes(textoKml, DOMParserImpl) {
   const P =
     DOMParserImpl || (typeof DOMParser !== "undefined" ? DOMParser : null);
@@ -262,6 +357,7 @@ function extrairFeicoes(textoKml, DOMParserImpl) {
   )
     throw new Error("O arquivo não é um KML válido (XML malformado).");
   const feicoes = [];
+  const indice = _indiceEstilos(doc);
   for (const pm of _descendentes(doc, "Placemark")) {
     const geoms = _geometriasDe(pm, []);
     if (!geoms.length) continue;
@@ -269,7 +365,14 @@ function extrairFeicoes(textoKml, DOMParserImpl) {
     const nome = nomeEl ? String(nomeEl.textContent || "").trim() : "";
     feicoes.push({
       type: "Feature",
-      properties: { nome: nome || null, idx: feicoes.length },
+      properties: {
+        nome: nome || null,
+        idx: feicoes.length,
+        descricao: _textoFilho(pm, "description") || null,
+        dados: _dadosEstendidos(pm),
+        contexto: _contexto(pm),
+        estilo: _estiloDe(pm, indice),
+      },
       geometry:
         geoms.length === 1
           ? geoms[0]

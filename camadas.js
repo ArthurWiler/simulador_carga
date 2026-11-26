@@ -1,0 +1,345 @@
+/* ============================================================
+   Camadas fixas da Análise Ambiental — KML/KMZ sempre ativos e
+   visíveis no mapa (loteamentos com projeto aprovado, áreas com
+   decisão judicial etc.). Clicar numa feição abre um balão com o
+   que o arquivo traz: nome, descrição, dados estendidos e a
+   descrição da pasta que a contém.
+
+   Duas origens:
+   - PUBLICADAS: os arquivos de camadas/, listados em
+     camadas/camadas.json (site estático não lista diretório). Valem
+     para todo mundo; quem publica é o administrador, pelo git.
+   - LOCAIS: o arquivo importado pelo botão "Importar KML/KMZ" também
+     vira camada fixa, mas só NESTE navegador (localStorage). Enquanto
+     houver camada local, um aviso pede para encaminhar o arquivo ao
+     administrador para publicação no git.
+
+   As camadas vivem num pane próprio, acima das áreas de restrição
+   (overlayPane): uma Unidade de Conservação enorme desenhada por cima
+   tornaria o loteamento impossível de clicar. O clique continua
+   chegando ao mapa (bubblingMouseEvents), então clicar num loteamento
+   abre o balão E consulta a restrição daquele ponto.
+
+   Depende de: Leaflet (window.L), kml.js (window.gsKml) e _escHtml
+   (geo.js). Chamado pelo map.js: iniciarCamadasFixas(mapa) ao criar o
+   mapa e adicionarCamadaLocal(arquivo) ao importar.
+   ============================================================ */
+const CAMADAS_DIR = "camadas/";
+const CAMADAS_MANIFESTO = CAMADAS_DIR + "camadas.json";
+const CAMADAS_LOCAIS_CHAVE = "gs.camadasLocais.v1";
+const CAMADAS_PANE = "camadasFixas";
+const COR_CAMADA_PADRAO = "#FF6F00";
+
+let _cfMapa = null;
+let _cfPublicadas = []; // [{ nome, layer }]
+let _cfFalhas = []; // nomes de arquivo publicados que não carregaram
+let _cfLocais = []; // [{ nome, texto, data, layer, publicada }]
+let _cfCarregando = false;
+
+const _cfSemExt = (n) => String(n || "").replace(/\.(kml|kmz)$/i, "").trim();
+const _cfChave = (n) => _cfSemExt(n).toLowerCase().replace(/\s+/g, " ");
+
+/* ---------------- HTML da descrição ----------------
+   Descrição de KML pode ser HTML (tabelas, negrito, links). Só passa uma
+   lista curta de tags e atributos; o resto vira texto. Sem <img>: o
+   balão não deve buscar nada fora do site. Texto puro: escapa e mantém
+   as quebras de linha. */
+const _CF_TAGS = new Set(
+  "b strong i em u br p div span table thead tbody tfoot tr td th ul ol li hr h1 h2 h3 h4 h5 h6 font small sup sub".split(
+    " ",
+  ),
+);
+function _cfHtmlSeguro(txt) {
+  const s = String(txt || "").trim();
+  if (!s) return "";
+  if (!/<[a-z!/]/i.test(s)) return _escHtml(s).replace(/\r?\n/g, "<br>");
+  const doc = new DOMParser().parseFromString(s, "text/html");
+  const limpar = (no) => {
+    let out = "";
+    for (let c = no.firstChild; c; c = c.nextSibling) {
+      if (c.nodeType === 3) {
+        out += _escHtml(c.textContent);
+        continue;
+      }
+      if (c.nodeType !== 1) continue;
+      const tag = c.tagName.toLowerCase();
+      if (tag === "script" || tag === "style") continue;
+      const dentro = limpar(c);
+      if (tag === "a") {
+        const href = c.getAttribute("href") || "";
+        out += /^https?:\/\//i.test(href)
+          ? `<a href="${_escHtml(href)}" target="_blank" rel="noopener noreferrer">${dentro}</a>`
+          : dentro;
+      } else if (_CF_TAGS.has(tag)) {
+        if (tag === "br" || tag === "hr") {
+          out += `<${tag}>`;
+          continue;
+        }
+        const attrs = ["colspan", "rowspan"]
+          .filter((a) => /^\d+$/.test(c.getAttribute(a) || ""))
+          .map((a) => ` ${a}="${c.getAttribute(a)}"`)
+          .join("");
+        out += `<${tag}${attrs}>${dentro}</${tag}>`;
+      } else {
+        out += dentro;
+      }
+    }
+    return out;
+  };
+  return limpar(doc.body);
+}
+
+/* ---------------- Balão (popup) ---------------- */
+function _cfPopup(f, nomeCamada, local) {
+  const p = f.properties || {};
+  const ctx = p.contexto || [];
+  const titulo =
+    p.nome || (ctx.length && ctx[ctx.length - 1].nome) || _cfSemExt(nomeCamada);
+  let html =
+    `<div class="cf-popup">` +
+    `<div class="cf-popup-camada">${_escHtml(_cfSemExt(nomeCamada))}` +
+    (local ? ` <span class="cf-popup-local">local — não publicada</span>` : "") +
+    `</div>` +
+    `<strong class="cf-popup-titulo">${_escHtml(titulo)}</strong>`;
+  if (p.descricao)
+    html += `<div class="cf-popup-desc">${_cfHtmlSeguro(p.descricao)}</div>`;
+  for (const c of ctx) {
+    // A descrição da pasta repete a do Placemark em alguns arquivos.
+    if (p.descricao && c.descricao.trim() === p.descricao.trim()) continue;
+    html +=
+      `<div class="cf-popup-ctx">` +
+      (c.nome && c.nome !== titulo
+        ? `<div class="cf-popup-ctx-nome">${_escHtml(c.nome)}</div>`
+        : "") +
+      `<div>${_cfHtmlSeguro(c.descricao)}</div></div>`;
+  }
+  if (p.dados && p.dados.length)
+    html +=
+      `<table class="cf-popup-dados">` +
+      p.dados
+        .map(([k, v]) => `<tr><th>${_escHtml(k)}</th><td>${_escHtml(v)}</td></tr>`)
+        .join("") +
+      `</table>`;
+  return html + `</div>`;
+}
+
+/* ---------------- Desenho ---------------- */
+function _cfEstilo(f) {
+  const e = (f.properties && f.properties.estilo) || {};
+  const cor = e.linha || e.preench || COR_CAMADA_PADRAO;
+  return {
+    pane: CAMADAS_PANE,
+    color: cor,
+    weight: Math.min(Math.max(e.largura || 2.5, 2), 4),
+    opacity: 1,
+    fillColor: e.preench || cor,
+    // Preenchimento opaco do KML esconderia o satélite: teto de 0,2.
+    fillOpacity: e.semPreench ? 0 : Math.min(e.preenchOpac == null ? 0.2 : e.preenchOpac, 0.2),
+  };
+}
+
+function _cfDesenhar(feicoes, nomeCamada, local) {
+  const L = window.L;
+  return L.geoJSON(
+    { type: "FeatureCollection", features: feicoes },
+    {
+      pane: CAMADAS_PANE,
+      style: _cfEstilo,
+      pointToLayer: (f, ll) => {
+        const s = _cfEstilo(f);
+        return L.circleMarker(ll, {
+          pane: CAMADAS_PANE,
+          radius: 5,
+          color: "#ffffff",
+          weight: 1.5,
+          fillColor: s.color,
+          fillOpacity: 1,
+        });
+      },
+      onEachFeature: (f, lyr) =>
+        lyr.bindPopup(() => _cfPopup(f, nomeCamada, local), {
+          maxWidth: 360,
+          className: "cf-popup-wrap",
+        }),
+    },
+  ).addTo(_cfMapa);
+}
+
+/* ---------------- Publicadas (camadas/) ---------------- */
+async function _cfCarregarPublicadas() {
+  let lista = [];
+  try {
+    const r = await fetch(CAMADAS_MANIFESTO, { cache: "no-cache" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const j = await r.json();
+    lista = Array.isArray(j) ? j : j.arquivos || [];
+  } catch (e) {
+    _cfFalhas = ["camadas.json"];
+    return;
+  }
+  await Promise.all(
+    lista.map(async (nome) => {
+      try {
+        const r = await fetch(CAMADAS_DIR + encodeURIComponent(nome));
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        const bytes = new Uint8Array(await r.arrayBuffer());
+        const arq = await window.gsKml.lerArquivo(nome, bytes);
+        if (!arq.feicoes.length) throw new Error("sem feições");
+        _cfPublicadas.push({ nome, layer: _cfDesenhar(arq.feicoes, nome, false) });
+      } catch (e) {
+        _cfFalhas.push(nome);
+      }
+    }),
+  );
+}
+
+/* ---------------- Locais (localStorage) ----------------
+   Guarda o TEXTO do KML (o doc.kml, no caso de KMZ): é o que basta para
+   redesenhar, e cabe no armazenamento. Tudo em try/catch — navegador em
+   modo privado ou com o armazenamento cheio continua funcionando, só
+   sem lembrar a camada na próxima visita. */
+function _cfLerLocais() {
+  try {
+    const v = JSON.parse(localStorage.getItem(CAMADAS_LOCAIS_CHAVE) || "[]");
+    return Array.isArray(v) ? v.filter((c) => c && c.nome && c.texto) : [];
+  } catch (e) {
+    return [];
+  }
+}
+function _cfGravarLocais() {
+  try {
+    localStorage.setItem(
+      CAMADAS_LOCAIS_CHAVE,
+      JSON.stringify(
+        _cfLocais.map(({ nome, texto, data }) => ({ nome, texto, data })),
+      ),
+    );
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+function _cfDesenharLocal(c) {
+  try {
+    const feicoes = window.gsKml.extrairFeicoes(c.texto);
+    if (!feicoes.length) return null;
+    return _cfDesenhar(feicoes, c.nome, true);
+  } catch (e) {
+    return null;
+  }
+}
+
+function _cfEhPublicada(nome) {
+  const k = _cfChave(nome);
+  return _cfPublicadas.some((p) => _cfChave(p.nome) === k);
+}
+
+// Chamado pelo map.js depois de ler o arquivo importado pelo botão.
+function adicionarCamadaLocal(arquivo) {
+  if (!_cfMapa || !arquivo || !arquivo.texto) return;
+  if (_cfEhPublicada(arquivo.nome)) {
+    _cfRender(`“${_cfSemExt(arquivo.nome)}” já está publicada entre as camadas fixas.`);
+    return;
+  }
+  // Reimportar o mesmo arquivo substitui a versão anterior.
+  const k = _cfChave(arquivo.nome);
+  _cfLocais
+    .filter((c) => _cfChave(c.nome) === k)
+    .forEach((c) => c.layer && _cfMapa.removeLayer(c.layer));
+  _cfLocais = _cfLocais.filter((c) => _cfChave(c.nome) !== k);
+  const c = {
+    nome: arquivo.nome,
+    texto: arquivo.texto,
+    data: new Date().toLocaleString("pt-BR"),
+  };
+  c.layer = _cfDesenharLocal(c);
+  _cfLocais.push(c);
+  const salvou = _cfGravarLocais();
+  c.naoSalva = !salvou;
+  _cfRender();
+}
+
+function _cfRemoverLocal(i) {
+  const c = _cfLocais[i];
+  if (!c) return;
+  if (c.layer && _cfMapa) _cfMapa.removeLayer(c.layer);
+  _cfLocais.splice(i, 1);
+  _cfGravarLocais();
+  _cfRender();
+}
+
+/* ---------------- Painel abaixo do mapa ---------------- */
+function _cfRender(nota) {
+  const box = document.getElementById("ambCamadas");
+  if (!box) return;
+  let html = `<p class="mapa-hint cf-resumo">`;
+  if (_cfCarregando) html += "Carregando camadas fixas…";
+  else {
+    const n = _cfPublicadas.length + _cfLocais.length;
+    html += `<strong>Camadas fixas no mapa:</strong> ${n} — clique numa área ou ponto para ver as informações.`;
+    if (_cfFalhas.length)
+      html += ` <span class="cf-falha">Não carregaram: ${_cfFalhas.map(_escHtml).join(", ")}.</span>`;
+  }
+  html += `</p>`;
+  if (nota) html += `<p class="mapa-hint cf-nota">${_escHtml(nota)}</p>`;
+  if (_cfLocais.length) {
+    html += alertHTML(
+      "warn",
+      `<strong>Camada(s) adicionada(s) só neste navegador.</strong> ` +
+        `Ela(s) fica(m) sempre visível(is) aqui, mas os outros usuários não a(s) veem. ` +
+        `<strong>Encaminhe o arquivo ao administrador</strong> para publicá-lo no git ` +
+        `(pasta <code>camadas/</code>) e deixá-lo disponível para todos.`,
+    );
+    html +=
+      `<ul class="cf-locais">` +
+      _cfLocais
+        .map(
+          (c, i) =>
+            `<li><span>${_escHtml(c.nome)}` +
+            (c.data ? ` <span class="cf-data">— adicionada em ${_escHtml(c.data)}</span>` : "") +
+            (c.naoSalva
+              ? ` <span class="cf-falha">(não foi possível guardar no navegador: some ao recarregar)</span>`
+              : "") +
+            (c.layer ? "" : ` <span class="cf-falha">(sem feições desenháveis)</span>`) +
+            `</span><button type="button" class="secondary" data-cf-remover="${i}" ` +
+            `title="Remover esta camada local">Remover</button></li>`,
+        )
+        .join("") +
+      `</ul>`;
+  }
+  box.innerHTML = html;
+}
+
+/* ---------------- Entrada ---------------- */
+async function iniciarCamadasFixas(mapa) {
+  if (_cfMapa || !mapa || !window.L || !window.gsKml) return;
+  _cfMapa = mapa;
+  if (!mapa.getPane(CAMADAS_PANE)) {
+    // Acima das restrições (overlayPane 400), abaixo dos marcadores (600).
+    mapa.createPane(CAMADAS_PANE).style.zIndex = 450;
+  }
+  const box = document.getElementById("ambCamadas");
+  if (box)
+    box.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-cf-remover]");
+      if (b) _cfRemoverLocal(Number(b.dataset.cfRemover));
+    });
+  _cfLocais = _cfLerLocais();
+  _cfLocais.forEach((c) => (c.layer = _cfDesenharLocal(c)));
+  _cfCarregando = true;
+  _cfRender();
+  await _cfCarregarPublicadas();
+  _cfCarregando = false;
+  // Uma camada local que entretanto foi publicada sai da lista local.
+  const publicadasAgora = _cfLocais.filter((c) => _cfEhPublicada(c.nome));
+  if (publicadasAgora.length) {
+    publicadasAgora.forEach((c) => c.layer && mapa.removeLayer(c.layer));
+    _cfLocais = _cfLocais.filter((c) => !_cfEhPublicada(c.nome));
+    _cfGravarLocais();
+  }
+  _cfRender();
+}
+
+window.iniciarCamadasFixas = iniciarCamadasFixas;
+window.adicionarCamadaLocal = adicionarCamadaLocal;

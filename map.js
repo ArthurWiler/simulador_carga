@@ -198,6 +198,12 @@ function initMapaAmbiental() {
   satelite.addTo(mapaAmb);
   window.L.control.layers({ Satélite: satelite, Ruas: ruas }).addTo(mapaAmb);
   mapaAmb.on("click", (e) => aplicarCoordDoMapa(e.latlng.lat, e.latlng.lng));
+  // Feições do KML em análise ficam acima das camadas fixas (pane 450, ver
+  // camadas.js): enquanto o arquivo está aberto, o azul/magenta da análise
+  // é o que vale — inclusive sobre a cópia dele que vira camada local.
+  mapaAmb.createPane(PANE_KML_ANALISE).style.zIndex = 460;
+  // Camadas fixas (camadas/ + importadas neste navegador): sempre ativas.
+  if (typeof iniciarCamadasFixas === "function") iniciarCamadasFixas(mapaAmb);
   setTimeout(() => mapaAmb.invalidateSize(), 200);
 }
 
@@ -596,6 +602,7 @@ function _htmlCAR(car) {
 let kmlLayerAmb = null;
 let _ambKml = null; // { arquivo, res }
 let _ambKmlToken = 0; // descarta resultado de importação já substituída
+const PANE_KML_ANALISE = "kmlAnalise";
 const COR_KML_LIVRE = "#1565C0";
 const COR_KML_RESTRICAO = "#D81B60";
 
@@ -627,8 +634,10 @@ function _desenharFeicoesKml(feicoes, emRestricao) {
   return window.L.geoJSON(
     { type: "FeatureCollection", features: feicoes },
     {
+      pane: PANE_KML_ANALISE,
       pointToLayer: (f, ll) =>
         window.L.circleMarker(ll, {
+          pane: PANE_KML_ANALISE,
           radius: 6,
           color: "#ffffff",
           weight: 2,
@@ -764,6 +773,9 @@ async function importarKmlAmb(file) {
     );
     return;
   }
+  // Camada subida pelo botão também fica fixa no mapa (só neste navegador,
+  // com aviso para encaminhar ao administrador — ver camadas.js).
+  if (typeof adicionarCamadaLocal === "function") adicionarCamadaLocal(arquivo);
   _ambKml = { arquivo, res: null };
   kmlLayerAmb = _desenharFeicoesKml(arquivo.feicoes, null);
   try {
