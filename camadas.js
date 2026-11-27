@@ -29,6 +29,10 @@ const CAMADAS_MANIFESTO = CAMADAS_DIR + "camadas.json";
 const CAMADAS_LOCAIS_CHAVE = "gs.camadasLocais.v1";
 const CAMADAS_PANE = "camadasFixas";
 const COR_CAMADA_PADRAO = "#FF6F00";
+// Contorno das 27 UFs — malha do IBGE (API de malhas v3, qualidade máxima),
+// gravada como arquivo estático para não depender do IBGE em tempo de uso.
+const LIMITES_ESTADOS = CAMADAS_DIR + "limites-estados.geojson";
+const LIMITES_PANE = "limitesEstados";
 
 let _cfMapa = null;
 let _cfPublicadas = []; // [{ nome, layer }]
@@ -174,7 +178,7 @@ async function _cfCarregarPublicadas() {
     const j = await r.json();
     lista = Array.isArray(j) ? j : j.arquivos || [];
   } catch (e) {
-    _cfFalhas = ["camadas.json"];
+    _cfFalhas.push("camadas.json");
     return;
   }
   await Promise.all(
@@ -191,6 +195,31 @@ async function _cfCarregarPublicadas() {
       }
     }),
   );
+}
+
+/* ---------------- Limites dos estados ----------------
+   Só o contorno, sem preenchimento e sem clique: o pane tem
+   pointer-events none, então o clique segue para o mapa (consulta da
+   restrição) e para as camadas fixas. Duas linhas com o mesmo traçado —
+   halo escuro largo + linha amarela fina — para ler tanto no satélite
+   quanto no mapa de ruas. */
+async function _cfCarregarLimites() {
+  try {
+    const r = await fetch(LIMITES_ESTADOS);
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const dados = await r.json();
+    const L = window.L;
+    const linha = (color, weight, opacity) =>
+      L.geoJSON(dados, {
+        pane: LIMITES_PANE,
+        interactive: false,
+        style: () => ({ color, weight, opacity, fill: false }),
+      }).addTo(_cfMapa);
+    linha("#000000", 4, 0.45);
+    linha("#FFD600", 1.6, 1);
+  } catch (e) {
+    _cfFalhas.push("limites dos estados");
+  }
 }
 
 /* ---------------- Locais (localStorage) ----------------
@@ -319,6 +348,12 @@ async function iniciarCamadasFixas(mapa) {
     // Acima das restrições (overlayPane 400), abaixo dos marcadores (600).
     mapa.createPane(CAMADAS_PANE).style.zIndex = 450;
   }
+  if (!mapa.getPane(LIMITES_PANE)) {
+    // Acima do preenchimento das restrições (400), abaixo das camadas fixas.
+    const p = mapa.createPane(LIMITES_PANE);
+    p.style.zIndex = 420;
+    p.style.pointerEvents = "none";
+  }
   const box = document.getElementById("ambCamadas");
   if (box)
     box.addEventListener("click", (e) => {
@@ -329,7 +364,7 @@ async function iniciarCamadasFixas(mapa) {
   _cfLocais.forEach((c) => (c.layer = _cfDesenharLocal(c)));
   _cfCarregando = true;
   _cfRender();
-  await _cfCarregarPublicadas();
+  await Promise.all([_cfCarregarPublicadas(), _cfCarregarLimites()]);
   _cfCarregando = false;
   // Uma camada local que entretanto foi publicada sai da lista local.
   const publicadasAgora = _cfLocais.filter((c) => _cfEhPublicada(c.nome));

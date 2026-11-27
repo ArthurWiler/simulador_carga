@@ -39,6 +39,11 @@ decisão judicial etc.) ficam **sempre ativos e visíveis** no mapa da aba
 ambiental; clicar numa feição mostra nome, descrição, dados estendidos e
 a descrição da pasta de origem. Quem carrega é o `camadas.js`.
 
+O mapa também desenha o **contorno das 27 UFs** (`camadas/limites-estados.geojson`,
+malha do IBGE na qualidade máxima, gerada pela API
+`servicodados.ibge.gov.br/api/v3/malhas/paises/BR?intrarregiao=UF`). É só
+linha, sem clique, e não entra no `camadas.json`.
+
 **Publicar uma camada nova** (administrador): copie o `.kmz`/`.kml` para
 `camadas/`, acrescente o nome do arquivo na lista `arquivos` de
 `camadas/camadas.json` e faça o push.
