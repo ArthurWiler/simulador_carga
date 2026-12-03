@@ -1414,6 +1414,12 @@ button.sb-item.on:hover:not(:disabled) {
   font-size: 13px;
 }
 
+/* Legenda das cores por situação (SITUACOES, geo.js). */
+.cf-legenda {
+  margin-top: var(--cmg-space-1);
+  line-height: 22px;
+}
+
 .cf-falha {
   color: var(--cmg-error-500);
 }
@@ -1469,6 +1475,14 @@ button.sb-item.on:hover:not(:disabled) {
   display: block;
   font-size: 14px;
   margin-bottom: 4px;
+}
+
+.cf-popup-situacao {
+  font-weight: 600;
+}
+
+.cf-popup-situacao .mapa-legenda-cor {
+  margin-right: 6px;
 }
 
 .cf-popup-desc,

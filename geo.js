@@ -230,6 +230,7 @@ const DOC_TERRA_INDIGENA = {
    como a RL averbada). O nº do AI entra na frase de localização via
    nomeFeicao da camada. */
 const DOC_AREA_EMBARGADA = {
+  impeditiva: true,
   bullets: [],
   notas: [
     "Em atendimento à sua solicitação, identificamos que o ponto para a ligação de energia elétrica encontra-se em área embargada pelo órgão ambiental estadual (Sisema), conforme Auto de Infração indicado acima. Sendo assim não podemos realizar o fornecimento de energia elétrica a essa unidade consumidora.",
@@ -246,6 +247,7 @@ const DOC_AREA_EMBARGADA = {
      realocação da reserva no registro do imóvel ou no CAR.
    docsReservaLegal() (abaixo) escolhe o objeto conforme o nom_tema. */
 const DOC_RL_AVERBADA = {
+  impeditiva: true,
   bullets: [],
   notas: [
     "Em atendimento à sua solicitação, identificamos que o ponto para a ligação de energia elétrica encontra-se em uma área de reserva legal averbada de interesse de preservação ambiental, definidas pela lei federal 12.651/2012. Sendo assim não podemos realizar o fornecimento de energia elétrica a essa unidade consumidora.",
@@ -889,19 +891,35 @@ async function consultarRestricoesFeicoes(feicoes, aoProgredir) {
 // em BT (bt/js/map.js) e MT (mt/js/app.js) p/ manter o mesmo estilo/UX. O
 // chamador é responsável por remover a camada anterior antes de chamar.
 // `res` é o retorno de consultarRestricoesObra; `L` é window.L.
-// Paleta para diferenciar VÁRIAS restrições no mapa (contorno + legenda).
-// Ordem definida pelo design: erro/600, amarelo aviso, neutra/300,
-// neutra/600 e verde on. Cicla se houver mais áreas que cores.
-const CORES_RESTRICAO = [
-  "#C8303F", // erro/600 (vermelho)
-  "#FFC107", // amarelo (warning/500)
-  "#B1B9B7", // neutra/300
-  "#364B46", // neutra/600
-  "#C4FF3F", // verde on
-];
+// Cor PELA SITUAÇÃO da ligação — a mesma escala em todo desenho do mapa
+// (áreas de restrição, camadas fixas, feições do KML importado) e no KML
+// exportado (kml.js):
+//   liberado     verde    — pode conectar
+//   condicionado amarelo  — conecta mediante documentos/custo/autorização
+//   impeditivo   vermelho — a conexão não é possível
+//   indefinido   cinza    — camada fixa sem texto que permita classificar
+const SITUACOES = {
+  liberado: { cor: "#1EFF8C", rotulo: "Passível de conexão" }, // verde digital
+  condicionado: { cor: "#FFC107", rotulo: "Conexão condicionada" }, // warning/500
+  impeditivo: { cor: "#C8303F", rotulo: "Conexão não permitida" }, // erro/500
+  indefinido: { cor: "#B1B9B7", rotulo: "Situação não informada" }, // neutra/300
+};
+// Ordem de gravidade: com várias situações, vale a pior.
+const _ORDEM_SITUACAO = ["liberado", "indefinido", "condicionado", "impeditivo"];
+function piorSituacao(lista) {
+  let pior = "liberado";
+  for (const s of lista)
+    if (_ORDEM_SITUACAO.indexOf(s) > _ORDEM_SITUACAO.indexOf(pior)) pior = s;
+  return pior;
+}
+// Área de restrição: impeditiva quando o texto é só recusa (embargo, RL
+// averbada — `impeditiva` nos DOC_*); toda outra restrição libera mediante
+// documentos ou autorização.
+const situacaoRestricao = (documentos) =>
+  documentos && documentos.impeditiva ? "impeditivo" : "condicionado";
 // Legenda ABAIXO do mapa: um item por CAMADA intersectada, na MESMA cor do
-// contorno desenhado (CORES_RESTRICAO por índice, como desenharRestricoesNoMapa
-// e detalhesRestricoes). O elemento .mapa-legenda (shared.css) é inserido logo
+// contorno desenhado (SITUACOES, como desenharRestricoesNoMapa e
+// detalhesRestricoes). O elemento .mapa-legenda (shared.css) é inserido logo
 // após o container do mapa e SÓ existe quando o ponto cai em restrição —
 // atualizar com `res` vazio/null remove a legenda (usado também ao limpar a
 // camada nos fluxos de erro do BT/MT).
@@ -1008,20 +1026,19 @@ function resumirRestricoes(res) {
   };
 }
 // Detalha as áreas intersectadas para a UI (BT e MT). Uma entrada por ÁREA:
-//   { id, rotulo, tipoNome, nome, cor, documentos }
+//   { id, rotulo, tipoNome, nome, situacao, situacaoRotulo, cor, documentos }
 //   tipoNome  — como o TIPO aparece na frase ("Unidade de Conservação").
 //   nome      — nome legível da feição, ou null quando a camada não o traz.
 //   documentos— objeto { bullets, notas } do tipo (ou null).
 // A frase de localização e o bloco de documentos são montados a partir desta
 // lista por restricaoSentencaSegmentos() e restricaoDocsMesclado().
 // FONTE ÚNICA da lista de áreas para a UI (frase, documentos, legenda e
-// mapa). Uma entrada por ÁREA/feição intersectada, com cor por ÁREA (contador
-// global) — assim duas áreas da mesma camada recebem cores distintas e a
-// legenda/mapa batem com a frase. Inclui `geometria` p/ o desenho reaproveitar.
+// mapa). Uma entrada por ÁREA/feição intersectada, com cor pela SITUAÇÃO da
+// área (situacaoRestricao) — RLs de status diferentes na mesma camada saem
+// em cores diferentes. Inclui `geometria` p/ o desenho reaproveitar.
 function detalhesRestricoes(res) {
   const dentros = (res || []).filter((r) => r.dentro);
   const out = [];
-  let ai = 0; // índice GLOBAL de área (define a cor)
   dentros.forEach((r) => {
     const tipoNome = r.tipoNome || r.rotulo;
     // Retrocompatível: camadas antigas sem `areas` caem no par nomes/geometrias.
@@ -1034,18 +1051,20 @@ function detalhesRestricoes(res) {
             geometria: (r.geometrias && r.geometrias[i]) || null,
           }));
     for (const a of areas) {
+      const situacao = situacaoRestricao(a.documentos);
       out.push({
         id: r.id,
         rotulo: r.rotulo,
         tipoNome,
         nome: a.nome || null,
-        cor: CORES_RESTRICAO[ai % CORES_RESTRICAO.length],
+        situacao,
+        situacaoRotulo: SITUACOES[situacao].rotulo,
+        cor: SITUACOES[situacao].cor,
         documentos: a.documentos || null,
         geometria: a.geometria || null,
         // Só na consulta em lote (KML/KMZ): índices das feições do arquivo.
         feicoes: a.feicoes || null,
       });
-      ai++;
     }
   });
   return out;

@@ -603,8 +603,7 @@ let kmlLayerAmb = null;
 let _ambKml = null; // { arquivo, res }
 let _ambKmlToken = 0; // descarta resultado de importação já substituída
 const PANE_KML_ANALISE = "kmlAnalise";
-const COR_KML_LIVRE = "#1565C0";
-const COR_KML_RESTRICAO = "#D81B60";
+const COR_KML_CONSULTANDO = "#1565C0";
 
 const _TIPO_GEOM_KML = {
   Point: "Ponto",
@@ -624,13 +623,12 @@ function _limparKmlAmb() {
   if (box) box.innerHTML = "";
 }
 
-// Feições do arquivo no mapa: azul livre, magenta em restrição (cores fora
-// da paleta CORES_RESTRICAO, para não se confundirem com as áreas).
-function _desenharFeicoesKml(feicoes, emRestricao) {
+// Feições do arquivo no mapa, na cor da situação (SITUACOES, geo.js) que
+// `situacaoDe(idx)` devolve; azul enquanto a consulta não terminou
+// (situacaoDe null). O traço mais grosso as separa das áreas de restrição.
+function _desenharFeicoesKml(feicoes, situacaoDe) {
   const cor = (f) =>
-    emRestricao && emRestricao.has(f.properties.idx)
-      ? COR_KML_RESTRICAO
-      : COR_KML_LIVRE;
+    situacaoDe ? SITUACOES[situacaoDe(f.properties.idx)].cor : COR_KML_CONSULTANDO;
   return window.L.geoJSON(
     { type: "FeatureCollection", features: feicoes },
     {
@@ -813,12 +811,23 @@ async function importarKmlAmb(file) {
   const boxPonto = document.getElementById("ambResultado");
   if (boxPonto) boxPonto.innerHTML = "";
   restricaoLayerAmb = desenharRestricoesNoMapa(window.L, mapaAmb, res);
-  const emRestricao = new Set();
+  // Situação de cada feição: a pior das áreas em que cai; fora de toda área,
+  // liberada — ou indefinida, se alguma camada não respondeu por completo.
+  const situacoes = new Map();
   detalhesRestricoes(res).forEach((a) =>
-    (a.feicoes || []).forEach((i) => emRestricao.add(i)),
+    (a.feicoes || []).forEach((i) =>
+      situacoes.set(i, (situacoes.get(i) || []).concat(a.situacao)),
+    ),
   );
+  const completa = !res.some((r) => r.erro || r.truncado);
+  const situacaoDe = (i) =>
+    situacoes.has(i)
+      ? piorSituacao(situacoes.get(i))
+      : completa
+        ? "liberado"
+        : "indefinido";
   mapaAmb.removeLayer(kmlLayerAmb);
-  kmlLayerAmb = _desenharFeicoesKml(arquivo.feicoes, emRestricao);
+  kmlLayerAmb = _desenharFeicoesKml(arquivo.feicoes, situacaoDe);
   if (box) box.innerHTML = _htmlKmlAmb();
   const comErro = res.filter((r) => r.erro || r.truncado).length;
   _ambStatus(

@@ -28,7 +28,6 @@ const CAMADAS_DIR = "camadas/";
 const CAMADAS_MANIFESTO = CAMADAS_DIR + "camadas.json";
 const CAMADAS_LOCAIS_CHAVE = "gs.camadasLocais.v1";
 const CAMADAS_PANE = "camadasFixas";
-const COR_CAMADA_PADRAO = "#FF6F00";
 // Contorno das 27 UFs — malha do IBGE (API de malhas v3, qualidade máxima),
 // gravada como arquivo estático para não depender do IBGE em tempo de uso.
 const LIMITES_ESTADOS = CAMADAS_DIR + "limites-estados.geojson";
@@ -93,18 +92,56 @@ function _cfHtmlSeguro(txt) {
   return limpar(doc.body);
 }
 
+/* ---------------- Situação da camada ----------------
+   A cor da camada vem da SITUAÇÃO da ligação (SITUACOES, geo.js), lida
+   no texto que o arquivo traz: nome, descrição dos Placemarks e das
+   pastas. Um arquivo é uma nota de serviço com uma decisão só, então a
+   situação é por camada, não por feição. Ordem: a recusa ganha da
+   condição, que ganha da liberação ("Clientes passíveis de conexão.
+   Atenção aos documentos…" é condicionada). Sem nenhum termo conhecido,
+   "indefinido" (cinza) — basta a descrição usar um dos termos abaixo. */
+const _CF_TERMOS = [
+  [
+    "impeditivo",
+    /nao realizar conex|nao (e )?possivel (a )?(conex|ligac|liber)|nao podemos|sem projeto aprovado|irregular|embargad/,
+  ],
+  ["condicionado", /custo|orcamento|atencao|em analise|aguard|pendente/],
+  [
+    "liberado",
+    /passive(l|is) de (conexao|atendimento)|projeto aprovado|regularizad|\bregular\b|nao e parcelamento/,
+  ],
+];
+function _cfSituacao(feicoes, nomeCamada) {
+  const textos = [nomeCamada];
+  for (const f of feicoes) {
+    const p = f.properties || {};
+    textos.push(p.descricao || "");
+    for (const c of p.contexto || []) textos.push(c.descricao);
+  }
+  const t = textos
+    .join(" ")
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase();
+  const achou = _CF_TERMOS.find(([, re]) => re.test(t));
+  return achou ? achou[0] : "indefinido";
+}
+
 /* ---------------- Balão (popup) ---------------- */
-function _cfPopup(f, nomeCamada, local) {
+function _cfPopup(f, nomeCamada, local, situacao) {
   const p = f.properties || {};
   const ctx = p.contexto || [];
   const titulo =
     p.nome || (ctx.length && ctx[ctx.length - 1].nome) || _cfSemExt(nomeCamada);
+  const s = SITUACOES[situacao];
   let html =
     `<div class="cf-popup">` +
     `<div class="cf-popup-camada">${_escHtml(_cfSemExt(nomeCamada))}` +
     (local ? ` <span class="cf-popup-local">local — não publicada</span>` : "") +
     `</div>` +
-    `<strong class="cf-popup-titulo">${_escHtml(titulo)}</strong>`;
+    `<strong class="cf-popup-titulo">${_escHtml(titulo)}</strong>` +
+    `<div class="cf-popup-situacao"><span class="mapa-legenda-cor" style="background:${s.cor}"></span>` +
+    `${_escHtml(s.rotulo)}</div>`;
   if (p.descricao)
     html += `<div class="cf-popup-desc">${_cfHtmlSeguro(p.descricao)}</div>`;
   for (const c of ctx) {
@@ -127,41 +164,36 @@ function _cfPopup(f, nomeCamada, local) {
   return html + `</div>`;
 }
 
-/* ---------------- Desenho ---------------- */
-function _cfEstilo(f) {
-  const e = (f.properties && f.properties.estilo) || {};
-  const cor = e.linha || e.preench || COR_CAMADA_PADRAO;
-  return {
-    pane: CAMADAS_PANE,
-    color: cor,
-    weight: Math.min(Math.max(e.largura || 2.5, 2), 4),
-    opacity: 1,
-    fillColor: e.preench || cor,
-    // Preenchimento opaco do KML esconderia o satélite: teto de 0,2.
-    fillOpacity: e.semPreench ? 0 : Math.min(e.preenchOpac == null ? 0.2 : e.preenchOpac, 0.2),
-  };
-}
-
+/* ---------------- Desenho ----------------
+   Cor e traço padronizados pela situação; as cores próprias do KML são
+   ignoradas. Preenchimento leve (0,15) para não esconder o satélite. */
 function _cfDesenhar(feicoes, nomeCamada, local) {
   const L = window.L;
+  const situacao = _cfSituacao(feicoes, nomeCamada);
+  const cor = SITUACOES[situacao].cor;
   return L.geoJSON(
     { type: "FeatureCollection", features: feicoes },
     {
       pane: CAMADAS_PANE,
-      style: _cfEstilo,
-      pointToLayer: (f, ll) => {
-        const s = _cfEstilo(f);
-        return L.circleMarker(ll, {
+      style: () => ({
+        pane: CAMADAS_PANE,
+        color: cor,
+        weight: 2.5,
+        opacity: 1,
+        fillColor: cor,
+        fillOpacity: 0.15,
+      }),
+      pointToLayer: (f, ll) =>
+        L.circleMarker(ll, {
           pane: CAMADAS_PANE,
           radius: 5,
           color: "#ffffff",
           weight: 1.5,
-          fillColor: s.color,
+          fillColor: cor,
           fillOpacity: 1,
-        });
-      },
+        }),
       onEachFeature: (f, lyr) =>
-        lyr.bindPopup(() => _cfPopup(f, nomeCamada, local), {
+        lyr.bindPopup(() => _cfPopup(f, nomeCamada, local, situacao), {
           maxWidth: 360,
           className: "cf-popup-wrap",
         }),
@@ -311,6 +343,18 @@ function _cfRender(nota) {
       html += ` <span class="cf-falha">Não carregaram: ${_cfFalhas.map(_escHtml).join(", ")}.</span>`;
   }
   html += `</p>`;
+  // Classe própria (não .mapa-legenda): atualizarLegendaRestricoes (geo.js)
+  // remove a .mapa-legenda que achar ao lado do mapa.
+  html +=
+    `<p class="cf-legenda">` +
+    Object.values(SITUACOES)
+      .map(
+        (s) =>
+          `<span class="mapa-legenda-cor" style="background:${s.cor}"></span>` +
+          `<span class="mapa-legenda-rotulo">${_escHtml(s.rotulo)}</span>`,
+      )
+      .join(`<span class="mapa-legenda-sep">; </span>`) +
+    `</p>`;
   if (nota) html += `<p class="mapa-hint cf-nota">${_escHtml(nota)}</p>`;
   if (_cfLocais.length) {
     html += alertHTML(

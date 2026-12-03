@@ -287,63 +287,6 @@ function _contexto(pm) {
   return out;
 }
 
-/* Estilo do Placemark: Style inline, ou styleUrl → Style / StyleMap
-   (par "normal"). KML guarda cor como aabbggrr. Devolve
-   { linha, linhaOpac, largura, preench, preenchOpac, semPreench } com o
-   que existir, ou null. */
-function _corDeKml(txt) {
-  const h = String(txt || "").trim().toLowerCase();
-  if (!/^[0-9a-f]{8}$/.test(h)) return null;
-  return {
-    cor: "#" + h.slice(6, 8) + h.slice(4, 6) + h.slice(2, 4),
-    opac: parseInt(h.slice(0, 2), 16) / 255,
-  };
-}
-function _indiceEstilos(doc) {
-  const estilos = new Map();
-  const mapas = new Map();
-  for (const s of _descendentes(doc, "Style"))
-    if (s.getAttribute("id")) estilos.set(s.getAttribute("id"), s);
-  for (const m of _descendentes(doc, "StyleMap")) {
-    if (!m.getAttribute("id")) continue;
-    const par =
-      _filhos(m, "Pair").find((p) => _textoFilho(p, "key") === "normal") ||
-      _filhos(m, "Pair")[0];
-    if (par) mapas.set(m.getAttribute("id"), _textoFilho(par, "styleUrl"));
-  }
-  return { estilos, mapas };
-}
-function _estiloDe(pm, indice) {
-  let s = _filhos(pm, "Style")[0];
-  if (!s) {
-    let url = _textoFilho(pm, "styleUrl");
-    for (let i = 0; i < 3 && url; i++) {
-      const id = url.replace(/^.*#/, "");
-      if (indice.estilos.has(id)) {
-        s = indice.estilos.get(id);
-        break;
-      }
-      url = indice.mapas.get(id);
-    }
-  }
-  if (!s) return null;
-  const out = {};
-  const ls = _filhos(s, "LineStyle")[0];
-  if (ls) {
-    const c = _corDeKml(_textoFilho(ls, "color"));
-    if (c) Object.assign(out, { linha: c.cor, linhaOpac: c.opac });
-    const w = parseFloat(_textoFilho(ls, "width"));
-    if (isFinite(w)) out.largura = w;
-  }
-  const ps = _filhos(s, "PolyStyle")[0];
-  if (ps) {
-    const c = _corDeKml(_textoFilho(ps, "color"));
-    if (c) Object.assign(out, { preench: c.cor, preenchOpac: c.opac });
-    if (_textoFilho(ps, "fill") === "0") out.semPreench = true;
-  }
-  return Object.keys(out).length ? out : null;
-}
-
 function extrairFeicoes(textoKml, DOMParserImpl) {
   const P =
     DOMParserImpl || (typeof DOMParser !== "undefined" ? DOMParser : null);
@@ -357,7 +300,6 @@ function extrairFeicoes(textoKml, DOMParserImpl) {
   )
     throw new Error("O arquivo não é um KML válido (XML malformado).");
   const feicoes = [];
-  const indice = _indiceEstilos(doc);
   for (const pm of _descendentes(doc, "Placemark")) {
     const geoms = _geometriasDe(pm, []);
     if (!geoms.length) continue;
@@ -371,7 +313,6 @@ function extrairFeicoes(textoKml, DOMParserImpl) {
         descricao: _textoFilho(pm, "description") || null,
         dados: _dadosEstendidos(pm),
         contexto: _contexto(pm),
-        estilo: _estiloDe(pm, indice),
       },
       geometry:
         geoms.length === 1
@@ -490,6 +431,7 @@ function pastaRestricoes(areas, info) {
     const desc = [
       "Tipo: " + (a.tipoNome || a.rotulo),
       a.nome ? "Área: " + a.nome : null,
+      a.situacaoRotulo ? "Situação: " + a.situacaoRotulo : null,
       a.feicoesNomes && a.feicoesNomes.length
         ? "Feições do arquivo nesta área: " + a.feicoesNomes.join(", ")
         : null,
