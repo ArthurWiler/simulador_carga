@@ -287,6 +287,16 @@ function _contexto(pm) {
   return out;
 }
 
+// Nome da <Folder> mais externa que contém o Placemark (null se ele não
+// está em pasta). No arquivo de camadas unificadas, cada pasta de topo é
+// um dos KMZ originais: é por ela que camadas.js separa as camadas.
+function _pastaTopo(pm) {
+  let topo = null;
+  for (let p = pm.parentNode; p && p.nodeType === 1; p = p.parentNode)
+    if (_localName(p) === "Folder") topo = p;
+  return topo ? _textoFilho(topo, "name") || null : null;
+}
+
 function extrairFeicoes(textoKml, DOMParserImpl) {
   const P =
     DOMParserImpl || (typeof DOMParser !== "undefined" ? DOMParser : null);
@@ -313,6 +323,7 @@ function extrairFeicoes(textoKml, DOMParserImpl) {
         descricao: _textoFilho(pm, "description") || null,
         dados: _dadosEstendidos(pm),
         contexto: _contexto(pm),
+        pasta: _pastaTopo(pm),
       },
       geometry:
         geoms.length === 1

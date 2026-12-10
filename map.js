@@ -202,7 +202,7 @@ function initMapaAmbiental() {
   // camadas.js): enquanto o arquivo está aberto, o azul/magenta da análise
   // é o que vale — inclusive sobre a cópia dele que vira camada local.
   mapaAmb.createPane(PANE_KML_ANALISE).style.zIndex = 460;
-  // Camadas fixas (camadas/ + importadas neste navegador): sempre ativas.
+  // Camadas fixas (Camadas Unificadas.kmz + importadas neste navegador): sempre ativas.
   if (typeof iniciarCamadasFixas === "function") iniciarCamadasFixas(mapaAmb);
   setTimeout(() => mapaAmb.invalidateSize(), 200);
 }

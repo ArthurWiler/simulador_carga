@@ -34,24 +34,28 @@ análise fora daquele arquivo; `textos.js` interpola na renderização e o
 
 ### Camadas fixas da Análise Ambiental
 
-Os KML/KMZ em `camadas/` (loteamentos com projeto aprovado, áreas com
-decisão judicial etc.) ficam **sempre ativos e visíveis** no mapa da aba
-ambiental; clicar numa feição mostra nome, descrição, dados estendidos e
-a descrição da pasta de origem. Quem carrega é o `camadas.js`.
+As camadas (loteamentos com projeto aprovado, áreas com decisão judicial
+etc.) vêm de **um arquivo só**, `Camadas Unificadas.kmz`, na raiz do
+repositório. Cada pasta de topo dele é um KMZ original e vira uma camada
+**sempre ativa e visível** no mapa da aba ambiental, com a cor da sua
+situação (lida no nome e nas descrições da pasta). Clicar numa feição
+mostra nome, descrição, dados estendidos e a descrição da pasta de origem.
+Quem carrega é o `camadas.js`.
 
 O mapa também desenha o **contorno das 27 UFs** (`camadas/limites-estados.geojson`,
 malha do IBGE na qualidade máxima, gerada pela API
 `servicodados.ibge.gov.br/api/v3/malhas/paises/BR?intrarregiao=UF`). É só
-linha, sem clique, e não entra no `camadas.json`.
+linha, sem clique.
 
-**Publicar uma camada nova** (administrador): copie o `.kmz`/`.kml` para
-`camadas/`, acrescente o nome do arquivo na lista `arquivos` de
-`camadas/camadas.json` e faça o push.
+**Atualizar as camadas** (administrador): substitua o
+`Camadas Unificadas.kmz` da raiz pela versão nova, **com o mesmo nome**, e
+faça o push. Não há lista para editar.
 
 O arquivo importado pelo botão **Importar KML/KMZ** também vira camada
 fixa, mas só no navegador de quem importou (localStorage) — a aba exibe
-um aviso pedindo para encaminhar o arquivo ao administrador. Quando ele é
-publicado em `camadas/` com o mesmo nome, a cópia local sai sozinha.
+um aviso pedindo para encaminhar o arquivo ao administrador. Quando ele
+entra no arquivo unificado como uma pasta com o mesmo nome do arquivo, a
+cópia local sai sozinha.
 
 Sem build, sem bundler, sem framework. HTML/CSS/JS puro; Chart.js, Leaflet e
 Turf vivem em `vendor/` (não em CDN — a rede corporativa pode bloquear

@@ -6,9 +6,11 @@
    descrição da pasta que a contém.
 
    Duas origens:
-   - PUBLICADAS: os arquivos de camadas/, listados em
-     camadas/camadas.json (site estático não lista diretório). Valem
-     para todo mundo; quem publica é o administrador, pelo git.
+   - PUBLICADAS: um arquivo só, "Camadas Unificadas.kmz" na raiz do
+     site, com todos os KMZ juntos. Cada <Folder> de topo dele é um KMZ
+     original e vira uma camada, com situação (cor) própria. Vale para
+     todo mundo; para atualizar, o administrador substitui o arquivo
+     (mesmo nome) e faz o push.
    - LOCAIS: o arquivo importado pelo botão "Importar KML/KMZ" também
      vira camada fixa, mas só NESTE navegador (localStorage). Enquanto
      houver camada local, um aviso pede para encaminhar o arquivo ao
@@ -25,7 +27,7 @@
    mapa e adicionarCamadaLocal(arquivo) ao importar.
    ============================================================ */
 const CAMADAS_DIR = "camadas/";
-const CAMADAS_MANIFESTO = CAMADAS_DIR + "camadas.json";
+const CAMADAS_ARQUIVO = "Camadas Unificadas.kmz";
 const CAMADAS_LOCAIS_CHAVE = "gs.camadasLocais.v1";
 const CAMADAS_PANE = "camadasFixas";
 // Contorno das 27 UFs — malha do IBGE (API de malhas v3, qualidade máxima),
@@ -34,8 +36,8 @@ const LIMITES_ESTADOS = CAMADAS_DIR + "limites-estados.geojson";
 const LIMITES_PANE = "limitesEstados";
 
 let _cfMapa = null;
-let _cfPublicadas = []; // [{ nome, layer }]
-let _cfFalhas = []; // nomes de arquivo publicados que não carregaram
+let _cfPublicadas = []; // [{ nome, layer }] — uma por pasta do arquivo unificado
+let _cfFalhas = []; // o que não carregou (arquivo unificado, limites)
 let _cfLocais = []; // [{ nome, texto, data, layer, publicada }]
 let _cfCarregando = false;
 
@@ -201,32 +203,32 @@ function _cfDesenhar(feicoes, nomeCamada, local) {
   ).addTo(_cfMapa);
 }
 
-/* ---------------- Publicadas (camadas/) ---------------- */
+/* ---------------- Publicadas (arquivo unificado) ----------------
+   As feições são agrupadas pela pasta de topo (properties.pasta, do
+   kml.js): cada grupo é um KMZ original, com nome e situação próprios.
+   Placemark fora de pasta vira a camada com o nome do arquivo.
+   "no-cache": o arquivo é substituído com o mesmo nome, então o
+   navegador precisa revalidar a cada visita. */
 async function _cfCarregarPublicadas() {
-  let lista = [];
   try {
-    const r = await fetch(CAMADAS_MANIFESTO, { cache: "no-cache" });
+    const r = await fetch(encodeURIComponent(CAMADAS_ARQUIVO), {
+      cache: "no-cache",
+    });
     if (!r.ok) throw new Error("HTTP " + r.status);
-    const j = await r.json();
-    lista = Array.isArray(j) ? j : j.arquivos || [];
+    const bytes = new Uint8Array(await r.arrayBuffer());
+    const arq = await window.gsKml.lerArquivo(CAMADAS_ARQUIVO, bytes);
+    if (!arq.feicoes.length) throw new Error("sem feições");
+    const grupos = new Map();
+    for (const f of arq.feicoes) {
+      const nome = f.properties.pasta || _cfSemExt(CAMADAS_ARQUIVO);
+      if (!grupos.has(nome)) grupos.set(nome, []);
+      grupos.get(nome).push(f);
+    }
+    for (const [nome, feicoes] of grupos)
+      _cfPublicadas.push({ nome, layer: _cfDesenhar(feicoes, nome, false) });
   } catch (e) {
-    _cfFalhas.push("camadas.json");
-    return;
+    _cfFalhas.push(CAMADAS_ARQUIVO);
   }
-  await Promise.all(
-    lista.map(async (nome) => {
-      try {
-        const r = await fetch(CAMADAS_DIR + encodeURIComponent(nome));
-        if (!r.ok) throw new Error("HTTP " + r.status);
-        const bytes = new Uint8Array(await r.arrayBuffer());
-        const arq = await window.gsKml.lerArquivo(nome, bytes);
-        if (!arq.feicoes.length) throw new Error("sem feições");
-        _cfPublicadas.push({ nome, layer: _cfDesenhar(arq.feicoes, nome, false) });
-      } catch (e) {
-        _cfFalhas.push(nome);
-      }
-    }),
-  );
 }
 
 /* ---------------- Limites dos estados ----------------
@@ -361,8 +363,8 @@ function _cfRender(nota) {
       "warn",
       `<strong>Camada(s) adicionada(s) só neste navegador.</strong> ` +
         `Ela(s) fica(m) sempre visível(is) aqui, mas os outros usuários não a(s) veem. ` +
-        `<strong>Encaminhe o arquivo ao administrador</strong> para publicá-lo no git ` +
-        `(pasta <code>camadas/</code>) e deixá-lo disponível para todos.`,
+        `<strong>Encaminhe o arquivo ao administrador</strong> para incluí-lo no ` +
+        `<code>${_escHtml(CAMADAS_ARQUIVO)}</code> e deixá-lo disponível para todos.`,
     );
     html +=
       `<ul class="cf-locais">` +
